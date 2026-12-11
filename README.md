@@ -14,6 +14,10 @@ which device produced it.
 
 ---
 
+## Screenshot
+
+![Mi Fitness health dashboard](mi_fitness_screenshot.png)
+
 ## Compatibility and credits
 
 Based on [upstream MiFitnessHass](https://github.com/batareya16/MiFitnessHass) and contributions from [UxieVerity: CN endpoint fix](https://github.com/batareya16/MiFitnessHass/pull/1) and [SMS verification](https://github.com/batareya16/MiFitnessHass/pull/2). The integration combines those changes and parses the `&&&START&&&` prefix in SMS responses without changing verification checks. Mainland China accounts are supported; data availability varies by device. Original MIT license retained.
