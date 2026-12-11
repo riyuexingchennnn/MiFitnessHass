@@ -1,0 +1,14 @@
+{
+  "options": {
+    "step": {
+      "init": {
+        "title": "同步设置",
+        "description": "同步近期数据与历史回补独立运行。0天关闭历史回补，已有归档保留。回补逐日进行。",
+        "data": {
+          "sync_interval_minutes": "同步间隔（分钟）",
+          "backfill_days": "历史回补（天，0为关闭）"
+        }
+      }
+    }
+  }
+}

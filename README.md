@@ -20,14 +20,33 @@ Based on [upstream MiFitnessHass](https://github.com/batareya16/MiFitnessHass) a
 
 ## Recent-window synchronization (1.1.0)
 
-Re-reads the last 48 hours every 15 minutes using the time-range API, inspired by [Xiaomi Health Connect Bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge) (MIT, Copyright 2026 OhiyoX). No historical cursor catch-up is needed. Daily totals are recomputed from deduplicated intervals; latest measurements carry their original timestamp and age. Sleep records can be corrected on subsequent polls, with corrected stage labels. Existing account setup is retained.
+Re-reads the last 48 hours at the configured interval (15 minutes by default) using the time-range API, inspired by [Xiaomi Health Connect Bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge) (MIT, Copyright 2026 OhiyoX). No historical cursor catch-up is needed. Daily totals are recomputed from deduplicated intervals; latest measurements carry their original timestamp and age. Sleep records can be corrected on subsequent polls, with corrected stage labels. Existing account setup is retained.
 
 Live measurements before integration creation are excluded; daily totals cover the local calendar day. The 48-hour window limits card history and does not provide enough data to determine a multi-night sleep chronotype. Cloud upload delays remain possible; this is not a real-time medical monitor. Daily totals are derived from cloud records and may differ from app-side fusion.
+
+## Original measurement charts (1.2.0)
+
+Heart rate and SpO₂ expose `samples_48h` as `[unix_seconds, value]` pairs. Use `type: custom:mi-fitness-measurement-card` with `entity` set to your heart rate or blood oxygen sensor, and optional `hours: 48` (default 24). The chart displays actual measurement timestamps, not HA recorder timestamps. Historic measurements remain separate from live sensor state.
+
+## Configurable synchronization and local history (1.3.0)
+
+Open Settings → Devices & Services → Mi Fitness → Configure. Choose 15, 30, 60 or 120 minutes for recent polling, and 0, 7, 30, 90 or 365 days for optional historical backfill. The default remains 15 minutes and backfill off. Recent 48-hour sensor data refreshes independently; one UTC calendar-day chunk of additional history is attempted after each successful poll, without replaying old data as current states. Completed metric/day chunks are tracked locally and failed chunks retried on future polls. Archive data is stored in a per-entry SQLite file in HA `.storage`; disabling backfill keeps existing records. Archive counts and progress are available on the heart rate and SpO₂ attributes. The chart still shows the recent 24/48-hour window; long-range archive visualization is not included in this version. Data availability and completeness depend on the cloud. Historical imports can take days with long intervals, and the archive contains private health information: protect HA backups.
+
+## Current release: v1.3.1
+
+The measurement card also supports steps, distance and calories as per-interval bars, and sleep as a stage timeline. Resting heart rate and weight can use the same measurement card when samples are available. These charts use actual measurement timestamps instead of Home Assistant update times.
+
+### Important limitations
+
+- The native Home Assistant Overview and entity-history graphs use Recorder state history, not the raw measurement series. They cannot display every historical measurement at its original timestamp through the normal entity API. Use the measurement card for the complete available 24/48-hour series. Reinstalling the integration or deleting Recorder history will not change this limitation.
+- Historical backfill archives data locally; it does **not** backdate live sensor states or extend the current chart beyond 48 hours. There is no long-range archive viewer yet.
+- Daily steps are derived from cloud intervals and may differ from the Mi Fitness app's fused daily total. Sleep scores are estimates; multi-night chronotype needs more history than the current snapshot provides. Missing samples remain missing.
+- Cloud upload delays are independent of HA's polling interval. This is not a real-time medical monitoring system.
 
 ## Features
 
 - Sensors: steps, distance, calories, heart rate (avg/max/min/resting), sleep
-  (duration, stages, quality, chronotype), vitality, stand hours, SpO₂, weight.
+  (duration, stages, estimated quality), vitality, stand hours, SpO₂, weight.
 - Silent token refresh using `passToken` — survives `serviceToken` expiry
   without re-doing 2FA.
 - Custom Lovelace cards for activity and sleep (in [`www/`](www/)).
@@ -75,7 +94,16 @@ The integration ships custom cards (in
 [`custom_components/mi_fitness/www/`](custom_components/mi_fitness/www/)) and
 **registers them automatically** — no manual resource setup needed.
 
-Just add them to a dashboard:
+For the original measurement series, add a manual card using your actual entity ID (the ID below is an example):
+
+```yaml
+type: custom:mi-fitness-measurement-card
+entity: sensor.mi_fitness_1234567890_heart_rate
+title: Heart rate
+hours: 24
+```
+
+Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Select 24 or 48 hours in the card. Other included cards can be added individually:
 
 ```yaml
 type: custom:mi-fitness-sleep-card
@@ -113,9 +141,7 @@ user_id: "1234567890"   # optional; the suffix in sensor.mi_fitness_<user_id>_�
 
 ## Privacy
 
-No credentials or device identifiers are committed to this repository. Your
-tokens are stored only in your own Home Assistant instance
-(`.storage/core.config_entries`) — never commit your HA config.
+No credentials or device identifiers are committed to this repository. Your account configuration is stored in your own Home Assistant instance. The local SQLite history archive contains private health information. Never commit HA configuration, health data, credentials or backups.
 
 ## License
 

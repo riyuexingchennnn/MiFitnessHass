@@ -15,7 +15,7 @@ from homeassistant.loader import async_get_integration
 
 from .api import MiFitnessApiError, MiFitnessClient
 from .const import (
-    CONF_C_USER_ID,
+    CONF_C_USER_ID, CONF_SYNC_INTERVAL, CONF_BACKFILL_DAYS, SCAN_INTERVAL_MINUTES,
     CONF_PHONE_ID,
     CONF_REGION,
     CONF_SERVICE_TOKEN,
@@ -34,6 +34,7 @@ PLATFORMS = [Platform.SENSOR]
 # resources so users don't have to add them manually.
 _CARDS = (
     "mi-fitness-activity-card.js",
+    "mi-fitness-measurement-card.js",
     "mi-fitness-activity-streak-card.js",
     "mi-fitness-sleep-card.js",
     "mi-fitness-sleep-streak-card.js",
@@ -88,11 +89,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        await coordinator.async_close_archive()
     return unload_ok
+
+
+async def _async_options_updated(hass, entry):
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        interval = entry.options.get(CONF_SYNC_INTERVAL, SCAN_INTERVAL_MINUTES)
+        days = entry.options.get(CONF_BACKFILL_DAYS, 0)
+        if (interval != coordinator.update_interval.total_seconds() / 60
+                or days != coordinator._backfill_days):
+            await hass.config_entries.async_reload(entry.entry_id)

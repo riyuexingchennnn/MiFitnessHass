@@ -22,6 +22,11 @@ REGIONS = ["us", "de", "sg", "cn", "ru", "i2"]
 DEFAULT_REGION = "de"
 
 SCAN_INTERVAL_MINUTES = 15
+CONF_SYNC_INTERVAL = "sync_interval_minutes"
+CONF_BACKFILL_DAYS = "backfill_days"
+SYNC_INTERVAL_CHOICES = (15, 30, 60, 120)
+BACKFILL_DAY_CHOICES = (0, 7, 30, 90, 365)
+
 
 # Approximate watermark corresponding to ~30 days before 2026-05-30.
 # Used as the default starting point on first install so users don't scan

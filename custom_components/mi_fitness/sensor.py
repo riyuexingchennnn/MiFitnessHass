@@ -270,6 +270,8 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
 
     entity_description: MiFitnessSensorDescription
     _attr_has_entity_name = True
+    # Raw rolling samples are for the frontend, not repeated recorder snapshots.
+    _unrecorded_attributes = frozenset({"samples_48h", "sample_count", "measurement_age_minutes", "archive_status"})
 
     def __init__(
         self,
@@ -371,6 +373,15 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
             ts = data.get({"weight": "weight_ts", "spo2": "spo2_ts", "resting_heart_rate": "resting_hr_ts"}[key])
             if ts:
                 attrs["last_measured"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+        sample_metrics = {"heart_rate": "heart_rate", "spo2": "spo2", "steps_today": "steps", "distance_today": "steps", "calories_today": "calories", "resting_heart_rate": "resting_heart_rate", "weight": "weight", "vitality_high": "vitality", "vitality_medium": "vitality", "vitality_low": "vitality"}
+        if key in sample_metrics:
+            samples = data.get(f"{key}_samples", [])
+            attrs["samples_48h"] = samples
+            attrs["sample_count"] = len(samples)
+            attrs["archive_status"] = data.get("archive_status", {})
+            attrs["sample_sync_time"] = data.get("sync_time")
+            attrs["sample_sync_failed"] = sample_metrics[key] in data.get("failed_keys", [])
 
         if key in ("heart_rate", "spo2", "resting_heart_rate", "weight"):
             ts = data.get({"heart_rate":"heart_rate_ts", "spo2":"spo2_ts", "resting_heart_rate":"resting_hr_ts", "weight":"weight_ts"}[key])

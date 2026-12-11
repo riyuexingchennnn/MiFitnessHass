@@ -19,7 +19,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.exceptions import HomeAssistantError
 
 from .api import MiFitnessApiError, MiFitnessAuthError, MiFitnessClient
@@ -32,6 +32,7 @@ from .auth import (
     XiaomiLoginSession,
 )
 from .const import (
+    CONF_SYNC_INTERVAL, CONF_BACKFILL_DAYS, SYNC_INTERVAL_CHOICES, BACKFILL_DAY_CHOICES, SCAN_INTERVAL_MINUTES,
     AUTH_METHOD_PASSWORD,
     AUTH_METHOD_TOKENS,
     CONF_AUTH_METHOD,
@@ -72,6 +73,10 @@ class MiFitnessConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Mi Fitness."""
 
     VERSION = 1
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return MiFitnessOptionsFlow()
 
     def __init__(self) -> None:
         self._login_session: XiaomiLoginSession | None = None
@@ -558,3 +563,16 @@ class MiFitnessConfigFlow(ConfigFlow, domain=DOMAIN):
         self.hass.config_entries.async_update_entry(entry, data=new_data)
         await self.hass.config_entries.async_reload(entry.entry_id)
         return self.async_abort(reason="reauth_successful")
+
+
+class MiFitnessOptionsFlow(OptionsFlow):
+    """Configure polling and optional historical backfill independently."""
+
+    async def async_step_init(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data={**self.config_entry.options, **user_input})
+        options = self.config_entry.options
+        return self.async_show_form(step_id="init", data_schema=vol.Schema({
+            vol.Required(CONF_SYNC_INTERVAL, default=options.get(CONF_SYNC_INTERVAL, SCAN_INTERVAL_MINUTES)): vol.In(SYNC_INTERVAL_CHOICES),
+            vol.Required(CONF_BACKFILL_DAYS, default=options.get(CONF_BACKFILL_DAYS, 0)): vol.In(BACKFILL_DAY_CHOICES),
+        }))

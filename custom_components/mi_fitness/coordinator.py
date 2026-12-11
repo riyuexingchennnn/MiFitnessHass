@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+from .archive import HistoryArchive
 import logging
 import time
 from datetime import datetime, timedelta
@@ -16,7 +18,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import MiFitnessApiError, MiFitnessAuthError, MiFitnessClient
 from .auth import try_silent_token_refresh
 from .const import (
-    CONF_PASS_TOKEN,
+    CONF_PASS_TOKEN, CONF_SYNC_INTERVAL, CONF_BACKFILL_DAYS, SYNC_INTERVAL_CHOICES, BACKFILL_DAY_CHOICES,
     CONF_SERVICE_TOKEN,
     CONF_SSECURITY,
     CONF_USER_ID,
@@ -36,6 +38,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
+HISTORY_KEYS = (KEY_HEART_RATE, KEY_SLEEP, KEY_STEPS, KEY_CALORIES, KEY_SPO2, KEY_WEIGHT, KEY_RESTING_HEART_RATE, KEY_VITALITY, KEY_VALID_STAND)
 
 # Sleep stage state codes from the API
 _SLEEP_STATE_NAMES = {2: "deep", 3: "light", 4: "rem", 5: "awake"}
@@ -202,13 +205,56 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         self._steps_history: dict[str, dict] = {}
         self._step_buckets: dict[str, dict] = {}
         self._live_since = int(entry.created_at.timestamp())
+        self._archive = HistoryArchive(hass.config.path(".storage", f"mi_fitness_history_{entry.entry_id}.sqlite"))
+        self._archive_task = None
+        self._request_lock = asyncio.Lock()
+        self._backfill_days = 0
+        self._history_status = {}
+        self._archive_closing = False
+        self.apply_options(entry.options)
 
-    def _fetch_window(self, start: int, end: int) -> tuple[list[dict], list[str]]:
+    def apply_options(self, options):
+        interval = options.get(CONF_SYNC_INTERVAL, SCAN_INTERVAL_MINUTES)
+        days = options.get(CONF_BACKFILL_DAYS, 0)
+        self.update_interval = timedelta(minutes=interval if interval in SYNC_INTERVAL_CHOICES else SCAN_INTERVAL_MINUTES)
+        self._backfill_days = days if days in BACKFILL_DAY_CHOICES else 0
+
+    async def async_close_archive(self):
+        self._archive_closing = True
+        if self._archive_task is not None:
+            # Let an in-flight serial request finish before unloading the client.
+            await self._archive_task
+
+    async def _archive_recent(self, items, end):
+        await self.hass.async_add_executor_job(self._archive.save, items, end - 48 * 3600, end)
+        if not self._archive_closing and (self._archive_task is None or self._archive_task.done()):
+            self._archive_task = self.hass.async_create_task(self._async_backfill_one_day())
+
+    async def _async_backfill_one_day(self):
+        try:
+            # Include the partially covered boundary day of the rolling window.
+            # The overlap is intentional and idempotent.
+            last = int(time.time()) // 86400 - 2
+            first = int(time.time()) // 86400 - self._backfill_days
+            if self._backfill_days and not self._archive_closing:
+                day, keys = await self.hass.async_add_executor_job(self._archive.pending, HISTORY_KEYS, first, last)
+                if day is not None:
+                    async with self._request_lock:
+                        if self._backfill_days and not self._archive_closing:
+                            start, end = day * 86400, (day + 1) * 86400
+                            items, failed = await self.hass.async_add_executor_job(self._fetch_window, start, end, keys)
+                            await self.hass.async_add_executor_job(self._archive.save, items, start, end, [k for k in keys if k not in failed], day)
+            counts, covered = await self.hass.async_add_executor_job(self._archive.summary, first, last)
+            self._history_status = {"counts":counts,"completed_metric_days":covered,"target_metric_days":max(0,last-first+1)*len(HISTORY_KEYS)}
+        except Exception as exc:
+            _LOGGER.warning("Mi Fitness archive backfill delayed: %s", type(exc).__name__)
+            self._history_status["retry_pending"] = True
+
+
+    def _fetch_window(self, start: int, end: int, keys=None) -> tuple[list[dict], list[str]]:
         items = []
         failures = []
-        for key in (KEY_HEART_RATE, KEY_SLEEP, KEY_STEPS, KEY_CALORIES,
-                    KEY_SPO2, KEY_WEIGHT, KEY_RESTING_HEART_RATE,
-                    KEY_VITALITY, KEY_VALID_STAND):
+        for key in (HISTORY_KEYS if keys is None else keys):
             try:
                 items.extend(self._client.fetch_recent(key, start, end))
             except MiFitnessAuthError:
@@ -223,9 +269,10 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         """Re-read the most recent 48 hours and rebuild a coherent snapshot."""
         end = int(time.time())
         try:
-            items, failures = await self.hass.async_add_executor_job(
-                self._fetch_window, end - 48 * 3600, end,
-            )
+            async with self._request_lock:
+                items, failures = await self.hass.async_add_executor_job(
+                    self._fetch_window, end - 48 * 3600, end,
+                )
         except MiFitnessAuthError as exc:
             # ── Try silent serviceToken refresh using stored passToken ──────────
             # passToken-based auth skips 2FA (token was issued after completed 2FA).
@@ -280,6 +327,11 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
             if previous is None or (item.get("update_time") or 0) >= (previous.get("update_time") or 0):
                 unique[identity] = item
         self._merge_items(sorted(unique.values(), key=lambda row: row["time"]))
+        try:
+            await self._archive_recent(items, end)
+        except Exception as exc:
+            _LOGGER.warning("Mi Fitness archive write delayed: %s", type(exc).__name__)
+        self._sensor_data["archive_status"] = dict(self._history_status)
         self._sensor_data["sync_time"] = end
         self._sensor_data["failed_keys"] = failures
         _LOGGER.info("Mi Fitness recent sync: %d records, %d failed metrics", len(unique), len(failures))
@@ -297,6 +349,9 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         touched_step_dates: set[str] = set()
         calories_today: list[dict] = []
         hr_readings: list[dict] = []
+        extra_samples = {k: [] for k in ("steps_today", "distance_today", "calories_today", "resting_heart_rate", "weight", "vitality_high", "vitality_medium", "vitality_low")}
+        heart_samples = []
+        spo2_samples = []
         stand_hours_today_set: set[int] = set()
 
         for item in items:
@@ -307,10 +362,27 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
                 continue
             # Daily totals include the entire local day, not just the installation interval.
             daily = key in (KEY_STEPS, KEY_CALORIES, KEY_VALID_STAND, KEY_VITALITY)
-            if not daily and key not in (KEY_SLEEP, KEY_HEART_RATE) and measured < self._live_since:
+            if not daily and key not in (KEY_SLEEP, KEY_HEART_RATE, KEY_SPO2) and measured < self._live_since:
                 continue
             ts = measured
             val = _parse_value(item)
+
+            # Interval samples are separate from daily totals; preserve the actual time.
+            if isinstance(val, dict) and ts >= recent_cutoff:
+                fields = {
+                    KEY_STEPS: (("steps_today", "steps"), ("distance_today", "distance")),
+                    KEY_CALORIES: (("calories_today", "calories"),),
+                    KEY_WEIGHT: (("weight", "weight"),),
+                    KEY_VITALITY: (("vitality_high", "daily_high_intensity_vitality"), ("vitality_medium", "daily_medium_intensity_vitality"), ("vitality_low", "daily_low_intensity_vitality")),
+                }.get(key, ())
+                for metric, field in fields:
+                    value = val.get(field)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf"):
+                        extra_samples[metric].append([int(ts), value])
+                if key == KEY_RESTING_HEART_RATE:
+                    value = val.get("bpm") or val.get("heart_rate")
+                    if isinstance(value, (int, float)) and 20 <= value <= 250:
+                        extra_samples["resting_heart_rate"].append([int(ts), value])
 
             # ── Steps ─────────────────────────────────────────────────────
             if key == KEY_STEPS:
@@ -339,6 +411,7 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
                 bpm = val.get("bpm") or val.get("heart_rate")
                 if not isinstance(bpm, (int, float)) or not 20 <= bpm <= 250:
                     continue
+                heart_samples.append([int(ts), bpm])
                 if ts >= self._live_since and ts >= prev:
                     self._sensor_data["heart_rate"]      = bpm
                     self._sensor_data["heart_rate_ts"]   = ts
@@ -378,12 +451,15 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
             elif key == KEY_SPO2:
                 if ts < slow_cutoff:
                     continue
-                prev = self._sensor_data.get("spo2_ts", 0)
-                if ts > prev and isinstance(val, dict):
-                    spo2_val = val.get("spo2") or val.get("value") or val.get("blood_oxygen")
-                    if spo2_val:
-                        self._sensor_data["spo2"]    = spo2_val
-                        self._sensor_data["spo2_ts"] = ts
+                if not isinstance(val, dict):
+                    continue
+                spo2_val = val.get("spo2") or val.get("value") or val.get("blood_oxygen")
+                if not isinstance(spo2_val, (int, float)) or not 0 < spo2_val <= 100:
+                    continue
+                spo2_samples.append([int(ts), spo2_val])
+                if ts >= self._live_since and ts >= self._sensor_data.get("spo2_ts", 0):
+                    self._sensor_data["spo2"] = spo2_val
+                    self._sensor_data["spo2_ts"] = ts
 
             # ── Vitality ──────────────────────────────────────────────────
             elif key == KEY_VITALITY:
@@ -400,6 +476,12 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
             elif key == KEY_VALID_STAND:
                 if today <= ts < tomorrow:
                     stand_hours_today_set.add(dt_util.as_local(datetime.fromtimestamp(ts, tz=dt_util.UTC)).hour)
+
+        # History is separate from the live state: retain original measurement timestamps.
+        self._sensor_data["heart_rate_samples"] = sorted(heart_samples)
+        self._sensor_data["spo2_samples"] = sorted(spo2_samples)
+        for metric, samples in extra_samples.items():
+            self._sensor_data[f"{metric}_samples"] = sorted(samples)
 
         # Steps: rebuild day totals from deduped buckets (sum of unique-ts values)
         if touched_step_dates:
