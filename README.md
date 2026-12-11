@@ -56,7 +56,7 @@ The measurement card also supports steps, distance and calories as per-interval 
 ## Installation (HACS)
 
 1. HACS → **⋮** → **Custom repositories**.
-2. Add `https://github.com/Fairy294/MiFitnessHass` as category **Integration**.
+2. Add `https://github.com/riyuexingchennnn/MiFitnessHass` as category **Integration**.
 3. Install **Mi Fitness**, then restart Home Assistant.
 4. **Settings → Devices & Services → Add Integration → Mi Fitness**.
 
