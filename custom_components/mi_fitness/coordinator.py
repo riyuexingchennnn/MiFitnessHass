@@ -10,7 +10,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import MiFitnessApiError, MiFitnessAuthError, MiFitnessClient
@@ -20,7 +20,6 @@ from .const import (
     CONF_SERVICE_TOKEN,
     CONF_SSECURITY,
     CONF_USER_ID,
-    DEFAULT_START_WATERMARK,
     DOMAIN,
     KEY_CALORIES,
     KEY_HEART_RATE,
@@ -32,8 +31,6 @@ from .const import (
     KEY_VALID_STAND,
     KEY_WEIGHT,
     SCAN_INTERVAL_MINUTES,
-    STORAGE_KEY,
-    STORAGE_VERSION,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,19 +38,18 @@ _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
 
 # Sleep stage state codes from the API
-_SLEEP_STATE_NAMES = {2: "light", 3: "deep", 4: "rem", 5: "awake"}
+_SLEEP_STATE_NAMES = {2: "deep", 3: "light", 4: "rem", 5: "awake"}
 
 
 def _day_start_ts() -> int:
     """Unix timestamp of 00:00 local time today."""
-    now = datetime.now()
-    return int(datetime(now.year, now.month, now.day).timestamp())
+    return int(dt_util.start_of_local_day().timestamp())
 
 
 def _local_day_num() -> int:
     """Calendar day number in LOCAL time (so daily sensors reset at local
     midnight, not UTC midnight)."""
-    return datetime.now().toordinal()
+    return dt_util.now().toordinal()
 
 
 def _parse_value(item: dict) -> Any:
@@ -61,6 +57,8 @@ def _parse_value(item: dict) -> Any:
     raw = item.get("value", "")
     if not raw:
         return {}
+    if isinstance(raw, (dict, list)):
+        return raw
     try:
         return json.loads(raw)
     except Exception:
@@ -128,7 +126,7 @@ def _sleep_chronotype_6(history: list[dict]) -> str:
 
     bed_hours = []
     for r in records:
-        bed_dt = datetime.fromtimestamp(r["bedtime"])
+        bed_dt = dt_util.as_local(datetime.fromtimestamp(r["bedtime"], tz=dt_util.UTC))
         h = bed_dt.hour + bed_dt.minute / 60
         if h < 7:            # normalise midnight crossings: 00:30 → 24.5
             h += 24
@@ -199,79 +197,34 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         self._client = client
         self._entry = entry
         self._entry_id = entry.entry_id
-        self._store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}_{entry.entry_id}")
-        self._watermark: int = 0
-        self._day_wm: int = 0       # watermark saved at start of each new day
-        self._day_num: int = 0      # calendar day when _day_wm was recorded
         self._sensor_data: dict[str, Any] = {}
         self._sleep_history: dict[str, dict] = {}
         self._steps_history: dict[str, dict] = {}
-        # Per-day step records keyed by timestamp: {date_str: {ts: {...}}}.
-        # The server re-sends the same interval with a new watermark as data
-        # accumulates, so we DEDUPE by ts (replace) instead of summing.
         self._step_buckets: dict[str, dict] = {}
-        self._initial_load_done: bool = False
-        self._fetch_errors: int = 0   # consecutive failed polls → backoff
+        self._live_since = int(entry.created_at.timestamp())
 
-    async def async_load_stored_state(self):
-        """Load persisted state. Called once before the first refresh.
-
-        Deliberately NOT named ``_async_setup`` — that is a DataUpdateCoordinator
-        hook (HA 2024.8+) auto-invoked by ``async_config_entry_first_refresh``,
-        so reusing the name would run this twice.
-        """
-        stored = await self._store.async_load()
-        if stored:
-            self._watermark     = stored.get("watermark", 0)
-            self._day_wm        = stored.get("day_wm", 0)
-            self._day_num       = stored.get("day_num", 0)
-            self._sleep_history = stored.get("sleep_history", {})
-            self._steps_history = stored.get("steps_history", {})
-            self._step_buckets  = stored.get("step_buckets", {})
-            self._sensor_data   = stored.get("sensor_data", {})
-            # On restart roll back to start-of-today so we re-fetch today's data.
-            # (watermark sits at end-of-data; day_wm is start-of-today.)
-            if self._day_wm:
-                self._watermark = self._day_wm
-                # Clear today's step totals — they'll be rebuilt from re-fetched records.
-                # (Avoids double-counting since we accumulate into _steps_history.)
-                today_str = datetime.now().strftime("%Y-%m-%d")
-                self._steps_history.pop(today_str, None)
-                for _k in ("steps_today", "distance_today", "step_calories_today", "steps_hourly"):
-                    self._sensor_data.pop(_k, None)
-            elif self._watermark == 0:
-                # First-ever install: skip ancient history, start ~30 days ago
-                self._watermark = DEFAULT_START_WATERMARK
+    def _fetch_window(self, start: int, end: int) -> tuple[list[dict], list[str]]:
+        items = []
+        failures = []
+        for key in (KEY_HEART_RATE, KEY_SLEEP, KEY_STEPS, KEY_CALORIES,
+                    KEY_SPO2, KEY_WEIGHT, KEY_RESTING_HEART_RATE,
+                    KEY_VITALITY, KEY_VALID_STAND):
+            try:
+                items.extend(self._client.fetch_recent(key, start, end))
+            except MiFitnessAuthError:
+                raise
+            except MiFitnessApiError:
+                failures.append(key)
+                _LOGGER.warning("Mi Fitness time-window fetch failed: %s", key)
+            time.sleep(0.3)
+        return items, failures
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch new data from API and merge into sensor state."""
-
-        # Reset daily metrics when calendar day changes.
-        # Without this, yesterday's vitality/steps/hr values show as today's
-        # until the watch syncs for the first time each day.
-        today_day = _local_day_num()
-        if self._initial_load_done and today_day != self._day_num and self._day_num != 0:
-            _LOGGER.debug("Mi Fitness: new day — clearing daily sensor accumulators")
-            for _k in (
-                "steps_today", "distance_today", "step_calories_today", "steps_hourly",
-                "vitality_high", "vitality_medium", "vitality_low", "vitality_ts",
-                "calories_today",
-                "heart_rate_avg_today", "heart_rate_max_today", "heart_rate_min_today",
-                "stand_hours_today", "stand_hours_list",
-            ):
-                self._sensor_data.pop(_k, None)
-
-        # First refresh: fetch only 1 page to verify connectivity fast
-        # (avoids CancelledError timeout during async_config_entry_first_refresh)
-        # Subsequent polls: 30 pages to catch up through historical data quickly
-        max_pages = 1 if not self._initial_load_done else 30
-        self._initial_load_done = True
-
+        """Re-read the most recent 48 hours and rebuild a coherent snapshot."""
+        end = int(time.time())
         try:
-            items, new_wm, errored = await self.hass.async_add_executor_job(
-                self._client.fetch_all_since,
-                self._watermark,
-                max_pages,
+            items, failures = await self.hass.async_add_executor_job(
+                self._fetch_window, end - 48 * 3600, end,
             )
         except MiFitnessAuthError as exc:
             # ── Try silent serviceToken refresh using stored passToken ──────────
@@ -310,72 +263,36 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         except MiFitnessApiError as exc:
             raise UpdateFailed(str(exc)) from exc
 
-        if new_wm and new_wm != self._watermark:
-            self._watermark = new_wm
-            today = _local_day_num()
-            if today != self._day_num:
-                # New day — snapshot watermark so restart can roll back to here
-                self._day_wm  = new_wm
-                self._day_num = today
-            await self._store.async_save({
-                "watermark":     new_wm,
-                "day_wm":        self._day_wm,
-                "day_num":       self._day_num,
-                "sleep_history": self._sleep_history,
-                "steps_history": self._steps_history,
-                "step_buckets":  self._step_buckets,
-                "sensor_data":   self._sensor_data,
-            })
-
-        # Dynamic interval: catching up → 30 s, up to date → 15 min,
-        # repeated failures → exponential backoff (don't hammer a rate-limit).
-        if items:
-            self._merge_items(items)
-            self._fetch_errors = 0
-            latest_ts = max(
-                (item.get("time") or item.get("update_time") or 0) for item in items
-            )
-            catching_up = latest_ts < (time.time() - 2 * 86400)
-            self.update_interval = timedelta(seconds=30) if catching_up else SCAN_INTERVAL
-            if catching_up:
-                _LOGGER.debug(
-                    "Mi Fitness: catching up — latest_item=%s",
-                    datetime.fromtimestamp(latest_ts).strftime("%Y-%m-%d"),
-                )
-        elif errored:
-            # No data AND a page failed → likely rate-limit / outage. Back off
-            # exponentially (60s, 120s, … capped at 10 min) but keep retrying.
-            # Crucially, do NOT mistake this for "caught up" and never stall.
-            self._fetch_errors += 1
-            backoff = min(30 * (2 ** self._fetch_errors), 600)
-            self.update_interval = timedelta(seconds=backoff)
-            _LOGGER.warning(
-                "Mi Fitness: fetch failed x%d — backing off to %ds",
-                self._fetch_errors, backoff,
-            )
-        else:
-            # Genuinely caught up (no items, no error).
-            self._fetch_errors = 0
-            if self.update_interval != SCAN_INTERVAL:
-                self.update_interval = SCAN_INTERVAL
-                _LOGGER.debug(
-                    "Mi Fitness: caught up, switching to %s min interval",
-                    SCAN_INTERVAL_MINUTES,
-                )
+        if len(failures) == 9:
+            raise UpdateFailed("All recent-window queries failed")
+        # Reaggregate from scratch so corrected records replace previous totals.
+        self._sensor_data = {}
+        self._sleep_history = {}
+        self._steps_history = {}
+        self._step_buckets = {}
+        unique = {}
+        for item in items:
+            ts = item.get("time")
+            if not isinstance(ts, (int, float)) or not end - 48 * 3600 <= ts <= end:
+                continue
+            identity = (item.get("key"), ts)
+            previous = unique.get(identity)
+            if previous is None or (item.get("update_time") or 0) >= (previous.get("update_time") or 0):
+                unique[identity] = item
+        self._merge_items(sorted(unique.values(), key=lambda row: row["time"]))
+        self._sensor_data["sync_time"] = end
+        self._sensor_data["failed_keys"] = failures
+        _LOGGER.info("Mi Fitness recent sync: %d records, %d failed metrics", len(unique), len(failures))
         return dict(self._sensor_data)
 
     def _merge_items(self, items: list[dict]) -> None:
         """Merge new data_list items into aggregated sensor state."""
         now       = time.time()
         today     = _day_start_ts()
-        tomorrow  = today + 86400
+        tomorrow  = int((dt_util.start_of_local_day() + timedelta(days=1)).timestamp())
 
-        # Cutoffs: ignore stale data for sensor VALUES.
-        # The watermark still advances so we never re-fetch these items.
-        # "recent" sensors (HR, sleep, vitality): 14 days
-        # "infrequent" sensors (weight, SpO2): 90 days
-        recent_cutoff = now - 14 * 86400
-        slow_cutoff   = now - 90 * 86400
+        # All records are bounded by the 48-hour query window.
+        recent_cutoff = slow_cutoff = now - 48 * 3600
 
         touched_step_dates: set[str] = set()
         calories_today: list[dict] = []
@@ -384,18 +301,22 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
 
         for item in items:
             key = item.get("key", "")
-            ts  = item.get("time") or item.get("update_time") or 0
+            # Require actual measurement time, not upload time.
+            measured = item.get("time")
+            if not isinstance(measured, (int, float)) or not 0 < measured <= now:
+                continue
+            # Daily totals include the entire local day, not just the installation interval.
+            daily = key in (KEY_STEPS, KEY_CALORIES, KEY_VALID_STAND, KEY_VITALITY)
+            if not daily and key not in (KEY_SLEEP, KEY_HEART_RATE) and measured < self._live_since:
+                continue
+            ts = measured
             val = _parse_value(item)
 
             # ── Steps ─────────────────────────────────────────────────────
             if key == KEY_STEPS:
                 if ts >= recent_cutoff and isinstance(val, dict):
-                    date_str = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-                    hour     = datetime.fromtimestamp(ts).hour
-                    _LOGGER.debug(
-                        "Mi Fitness STEP: date=%s h=%02d steps=%s dist=%s",
-                        date_str, hour, val.get("steps"), val.get("distance"),
-                    )
+                    date_str = dt_util.as_local(datetime.fromtimestamp(ts, tz=dt_util.UTC)).strftime("%Y-%m-%d")
+                    hour     = dt_util.as_local(datetime.fromtimestamp(ts, tz=dt_util.UTC)).hour
                     # Dedupe by timestamp: the server re-sends the same interval
                     # with a new watermark as data accumulates. REPLACE (not add),
                     # otherwise a day inflates by the number of re-sends.
@@ -413,20 +334,25 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
                 if ts < recent_cutoff:
                     continue
                 prev = self._sensor_data.get("heart_rate_ts", 0)
-                if ts > prev and isinstance(val, dict) and val.get("bpm"):
-                    self._sensor_data["heart_rate"]      = val["bpm"]
+                if not isinstance(val, dict):
+                    continue
+                bpm = val.get("bpm") or val.get("heart_rate")
+                if not isinstance(bpm, (int, float)) or not 20 <= bpm <= 250:
+                    continue
+                if ts >= self._live_since and ts >= prev:
+                    self._sensor_data["heart_rate"]      = bpm
                     self._sensor_data["heart_rate_ts"]   = ts
                     self._sensor_data["heart_rate_type"] = val.get("type", 0)
                 if today <= ts < tomorrow:
-                    hr_readings.append(val)
+                    hr_readings.append({"bpm": bpm})
 
             # ── Resting heart rate ────────────────────────────────────────
             elif key == KEY_RESTING_HEART_RATE:
                 if ts < recent_cutoff:
                     continue
                 prev = self._sensor_data.get("resting_hr_ts", 0)
-                if ts > prev and isinstance(val, dict) and val.get("bpm"):
-                    self._sensor_data["resting_heart_rate"] = val["bpm"]
+                if ts >= prev and isinstance(val, dict) and (val.get("bpm") or val.get("heart_rate")):
+                    self._sensor_data["resting_heart_rate"] = val.get("bpm") or val.get("heart_rate")
                     self._sensor_data["resting_hr_ts"]      = ts
 
             # ── Sleep ─────────────────────────────────────────────────────
@@ -464,7 +390,7 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
                 if ts < recent_cutoff:
                     continue
                 prev_day = self._sensor_data.get("vitality_ts", 0)
-                if ts > prev_day and isinstance(val, dict):
+                if ts >= today and ts >= prev_day and isinstance(val, dict):
                     self._sensor_data["vitality_high"]   = val.get("daily_high_intensity_vitality", 0)
                     self._sensor_data["vitality_medium"] = val.get("daily_medium_intensity_vitality", 0)
                     self._sensor_data["vitality_low"]    = val.get("daily_low_intensity_vitality", 0)
@@ -473,12 +399,12 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
             # ── Valid stand ───────────────────────────────────────────────
             elif key == KEY_VALID_STAND:
                 if today <= ts < tomorrow:
-                    stand_hours_today_set.add(datetime.fromtimestamp(ts).hour)
+                    stand_hours_today_set.add(dt_util.as_local(datetime.fromtimestamp(ts, tz=dt_util.UTC)).hour)
 
         # Steps: rebuild day totals from deduped buckets (sum of unique-ts values)
         if touched_step_dates:
             # prune buckets older than 14 days
-            cutoff_str = (datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d")
+            cutoff_str = (dt_util.now() - timedelta(days=14)).strftime("%Y-%m-%d")
             self._step_buckets = {
                 d: b for d, b in self._step_buckets.items() if d >= cutoff_str
             }
@@ -491,7 +417,7 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
                     "distance": sum(b["distance"] for b in buckets.values()),
                     "calories": sum(b["calories"] for b in buckets.values()),
                 }
-            today_str = datetime.fromtimestamp(today).strftime("%Y-%m-%d")
+            today_str = dt_util.as_local(datetime.fromtimestamp(today, tz=dt_util.UTC)).strftime("%Y-%m-%d")
             tb = self._step_buckets.get(today_str)
             if tb:
                 self._sensor_data["steps_today"]         = sum(b["steps"]    for b in tb.values())
@@ -531,7 +457,7 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         # Rebuild history + compute chronotype from full history (not single night)
         history_list = self._build_sleep_history_list()
         self._sensor_data["sleep_history_14d"] = history_list
-        if history_list:
+        if len(history_list) >= 7:
             self._sensor_data["sleep_chronotype"] = _sleep_chronotype_6(history_list)
 
     # ── Sleep processing ──────────────────────────────────────────────────────
@@ -546,11 +472,15 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
 
         # Only update current sleep record if this is newer
         prev_bedtime = self._sensor_data.get("sleep_bedtime", 0)
-        if bedtime <= prev_bedtime:
+        if bedtime < prev_bedtime:
             return
 
-        wakeup      = val.get("wake_up_time", 0)
-        duration    = val.get("duration", 0)
+        wakeup      = val.get("device_wake_up_time") or val.get("wake_up_time") or 0
+        duration    = val.get("sleep_duration") or val.get("duration") or 0
+        if not wakeup and duration:
+            wakeup = bedtime + duration * 60
+        if wakeup <= bedtime or wakeup > time.time() or wakeup < self._live_since:
+            return
         deep        = val.get("sleep_deep_duration", 0)
         light       = val.get("sleep_light_duration", 0)
         rem         = val.get("sleep_rem_duration", val.get("rem_duration", 0))
@@ -560,10 +490,22 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         awake_count = val.get("awake_count", 0)
         stages_raw  = val.get("items", [])
 
-        quality    = _sleep_quality_score(duration, deep, rem, awake_count)
-        stages     = _stages_to_list(stages_raw) if stages_raw else []
+        stages = _stages_to_list(stages_raw) if stages_raw else []
+        stages = sorted(({**seg, "start": max(bedtime, seg["start"]), "end": min(wakeup, seg["end"])} for seg in stages if min(wakeup, seg["end"]) > max(bedtime, seg["start"])), key=lambda seg: seg["start"])
+        # Use non-overlapping actual stage intervals when complete, not an
+        # inconsistent cloud summary duration (which may include other sessions).
+        if stages and stages[0]["start"] == bedtime and stages[-1]["end"] == wakeup and all(a["end"] == b["start"] for a,b in zip(stages, stages[1:])) and all(seg["label"] != "unknown" for seg in stages):
+            totals = {label: sum(seg["end"] - seg["start"] for seg in stages if seg["label"] == label) for label in ("deep", "light", "rem")}
+            deep, light, rem = (round(totals[k] / 60) for k in ("deep", "light", "rem"))
+            duration = deep + light + rem
+        elif not 0 < duration <= (wakeup - bedtime) / 60:
+            # A summary larger than the entire session cannot be accurate.
+            duration = deep + light + rem
+            if not 0 < duration <= (wakeup - bedtime) / 60:
+                return
+        quality = _sleep_quality_score(duration, deep, rem, awake_count)
         time_in_bed = (wakeup - bedtime) / 60 if wakeup > bedtime else duration
-        efficiency  = round(duration / time_in_bed * 100) if time_in_bed > 0 else 0
+        efficiency  = min(100, round(duration / time_in_bed * 100)) if time_in_bed > 0 else 0
 
         self._sensor_data.update({
             "sleep_bedtime":     bedtime,
@@ -583,7 +525,7 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         })
 
         # Update 14-day history dict (keyed by local date of bedtime)
-        date_str = datetime.fromtimestamp(bedtime).strftime("%Y-%m-%d")
+        date_str = dt_util.as_local(datetime.fromtimestamp(bedtime, tz=dt_util.UTC)).strftime("%Y-%m-%d")
         self._sleep_history[date_str] = {
             "date":        date_str,
             "bedtime":     bedtime,
@@ -598,8 +540,8 @@ class MiFitnessCoordinator(DataUpdateCoordinator):
         }
 
         # Prune to 14 days
-        cutoff = datetime.now().strftime("%Y-%m-%d")
-        cutoff_dt = datetime.now() - timedelta(days=14)
+        cutoff = dt_util.now().strftime("%Y-%m-%d")
+        cutoff_dt = dt_util.now() - timedelta(days=14)
         cutoff_str = cutoff_dt.strftime("%Y-%m-%d")
         self._sleep_history = {
             k: v for k, v in self._sleep_history.items() if k >= cutoff_str

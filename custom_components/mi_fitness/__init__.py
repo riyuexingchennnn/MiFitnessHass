@@ -80,9 +80,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = MiFitnessCoordinator(hass, client, entry)
 
-    # Load stored watermark before first refresh
-    await coordinator.async_load_stored_state()
-
     try:
         await coordinator.async_config_entry_first_refresh()
     except MiFitnessApiError as exc:

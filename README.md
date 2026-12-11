@@ -18,6 +18,12 @@ which device produced it.
 
 Based on [upstream MiFitnessHass](https://github.com/batareya16/MiFitnessHass) and contributions from [UxieVerity: CN endpoint fix](https://github.com/batareya16/MiFitnessHass/pull/1) and [SMS verification](https://github.com/batareya16/MiFitnessHass/pull/2). This release combines those changes and parses the `&&&START&&&` prefix in SMS responses without changing verification checks. Mainland China login was confirmed by a user on Home Assistant 2026.10.2; individual health metrics have not all been verified. Original MIT license retained.
 
+## Recent-window synchronization (1.1.0)
+
+Re-reads the last 48 hours every 15 minutes using the time-range API, inspired by [Xiaomi Health Connect Bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge) (MIT, Copyright 2026 OhiyoX). No historical cursor catch-up is needed. Daily totals are recomputed from deduplicated intervals; latest measurements carry their original timestamp and age. Sleep records can be corrected on subsequent polls, with corrected stage labels. Existing account setup is retained.
+
+Live measurements before integration creation are excluded; daily totals cover the local calendar day. The 48-hour window limits card history and does not provide enough data to determine a multi-night sleep chronotype. Cloud upload delays remain possible; this is not a real-time medical monitor. Daily totals are derived from cloud records and may differ from app-side fusion.
+
 ## Features
 
 - Sensors: steps, distance, calories, heart rate (avg/max/min/resting), sleep

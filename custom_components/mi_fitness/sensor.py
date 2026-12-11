@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from homeassistant.util import dt as dt_util
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -310,7 +311,7 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
         if key == "heart_rate":
             ts = data.get("heart_rate_ts")
             if ts:
-                attrs["last_measured"] = datetime.fromtimestamp(ts).isoformat()
+                attrs["last_measured"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
             attrs["heart_rate_max_today"] = data.get("heart_rate_max_today")
             attrs["heart_rate_min_today"] = data.get("heart_rate_min_today")
 
@@ -318,9 +319,9 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
             bedtime = data.get("sleep_bedtime")
             wakeup  = data.get("sleep_wakeup")
             if bedtime:
-                attrs["bedtime"] = datetime.fromtimestamp(bedtime).isoformat()
+                attrs["bedtime"] = datetime.fromtimestamp(bedtime, tz=timezone.utc).isoformat()
             if wakeup:
-                attrs["wake_up_time"] = datetime.fromtimestamp(wakeup).isoformat()
+                attrs["wake_up_time"] = datetime.fromtimestamp(wakeup, tz=timezone.utc).isoformat()
             attrs["awake_count"]   = data.get("sleep_awake_count")
             attrs["quality"]       = data.get("sleep_quality")
             attrs["efficiency"]    = data.get("sleep_efficiency")
@@ -347,9 +348,9 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
             bedtime = data.get("sleep_bedtime")
             wakeup  = data.get("sleep_wakeup")
             if bedtime:
-                attrs["bedtime"] = datetime.fromtimestamp(bedtime).isoformat()
+                attrs["bedtime"] = datetime.fromtimestamp(bedtime, tz=timezone.utc).isoformat()
             if wakeup:
-                attrs["wake_up_time"] = datetime.fromtimestamp(wakeup).isoformat()
+                attrs["wake_up_time"] = datetime.fromtimestamp(wakeup, tz=timezone.utc).isoformat()
 
         elif key == "steps_today":
             attrs["distance_m"]    = data.get("distance_today")
@@ -366,9 +367,13 @@ class MiFitnessSensor(CoordinatorEntity[MiFitnessCoordinator], SensorEntity):
             if hours_list:
                 attrs["hours_list"] = hours_list
 
-        elif key == "weight":
-            ts = data.get("weight_ts")
+        elif key in ("weight", "spo2", "resting_heart_rate"):
+            ts = data.get({"weight": "weight_ts", "spo2": "spo2_ts", "resting_heart_rate": "resting_hr_ts"}[key])
             if ts:
-                attrs["last_measured"] = datetime.fromtimestamp(ts).isoformat()
+                attrs["last_measured"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
+        if key in ("heart_rate", "spo2", "resting_heart_rate", "weight"):
+            ts = data.get({"heart_rate":"heart_rate_ts", "spo2":"spo2_ts", "resting_heart_rate":"resting_hr_ts", "weight":"weight_ts"}[key])
+            if ts:
+                attrs["measurement_age_minutes"] = round((dt_util.utcnow().timestamp() - ts) / 60, 1)
         return {k: v for k, v in attrs.items() if v is not None}

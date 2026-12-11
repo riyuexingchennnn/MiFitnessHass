@@ -155,12 +155,7 @@ class MiFitnessClient:
         s.cookies.set("cUserId",      self.c_user_id,     domain=domain)
         s.cookies.set("serviceToken", self.service_token, domain=domain)
         s.cookies.set("locale",       "de_de",            domain=domain)
-        _LOGGER.warning(
-            "API session: region=%s user_id=%s c_user_id=%s "
-            "ssec_len=%d tok_len=%d",
-            self.region, self.user_id, self.c_user_id,
-            len(self.ssecurity), len(self.service_token),
-        )
+        _LOGGER.debug("API session initialized for region=%s", self.region)
         return s
 
     def _get(self, path: str, data_obj: dict) -> dict:
@@ -170,21 +165,80 @@ class MiFitnessClient:
         try:
             r = self._session.get(url, params=params, timeout=20)
         except requests.RequestException as exc:
-            raise MiFitnessApiError(f"Network error: {exc}") from exc
+            raise MiFitnessApiError("Network error") from exc
 
         if r.status_code == 401:
-            _LOGGER.error("HTTP 401 body=%s  url=%s", r.text[:300], r.url)
+            _LOGGER.warning("HTTP 401: session expired")
             raise MiFitnessAuthError("serviceToken expired (HTTP 401)")
         if r.status_code != 200:
-            raise MiFitnessApiError(f"HTTP {r.status_code}: {r.text[:200]}")
+            raise MiFitnessApiError(f"HTTP {r.status_code}")
 
         try:
             plaintext = _decrypt_rc4(snonce, r.text.strip())
             return json.loads(plaintext)
         except Exception as exc:
-            raise MiFitnessApiError(f"Decrypt/parse failed: {exc} raw={r.text[:100]}") from exc
+            raise MiFitnessApiError("Decrypt/parse failed") from exc
 
     # ── Public methods ───────────────────────────────────────────────────────
+
+    def fetch_recent(self, key: str, start: int, end: int) -> list[dict]:
+        """Read a complete bounded time window using the existing account session.
+
+        Time-range protocol based on OhiyoX/xiaomi-health-connect-bridge (MIT).
+        Never publish partial pages as daily totals.
+        """
+        path = "/app/v1/data/get_fitness_data_by_time"
+        url = self._base + path
+        cursor = None
+        seen = set()
+        items = []
+        for _ in range(200):
+            query = {"start_time": start, "end_time": end, "key": key}
+            if cursor is not None:
+                query["next_key"] = cursor
+            nonce = _gen_nonce()
+            signed = _signed_nonce(self.ssecurity, nonce)
+            plain = {"data": json.dumps(query, separators=(",", ":"))}
+            plain["rc4_hash__"] = _fc4_sign("POST", url, plain, signed)
+            form = {k: _encrypt_rc4(signed, v) for k, v in plain.items()}
+            form["signature"] = _fc4_sign("POST", url, form, signed)
+            form["_nonce"] = nonce
+            try:
+                response = self._session.post(url, data=form, timeout=20, allow_redirects=False)
+            except requests.RequestException:
+                raise MiFitnessApiError("Time-range request failed") from None
+            if response.status_code == 401:
+                raise MiFitnessAuthError("Session expired")
+            if response.status_code != 200:
+                raise MiFitnessApiError(f"Time-range HTTP {response.status_code}")
+            try:
+                body = json.loads(_decrypt_rc4(signed, response.text.strip()))
+                code = body.get("code", -1)
+                if code in (401, 403, -6, -10001):
+                    raise MiFitnessAuthError("Session rejected")
+                if code != 0:
+                    raise MiFitnessApiError(f"Time-range API code {code}")
+                result = body.get("result")
+                if not isinstance(result, dict):
+                    raise ValueError("Missing result")
+                rows = result.get("data_list", [])
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid data list")
+                for row in rows:
+                    if isinstance(row, dict):
+                        items.append({**row, "key": key})
+                if not result.get("has_more", False):
+                    return items
+                cursor = result.get("next_key")
+                if not isinstance(cursor, (str, int)) or not cursor or cursor in seen:
+                    raise MiFitnessApiError("Incomplete time-range pagination")
+                seen.add(cursor)
+            except MiFitnessApiError:
+                raise
+            except (ValueError, TypeError, AttributeError):
+                raise MiFitnessApiError("Invalid time-range response") from None
+            time.sleep(0.3)
+        raise MiFitnessApiError("Time-range page limit reached")
 
     def get_health_data(self, watermark: int = 0, limit: int = 50) -> dict:
         """
@@ -197,7 +251,7 @@ class MiFitnessClient:
         )
         code = result.get("code", -1)
         if code != 0:
-            raise MiFitnessApiError(f"API error code {code}: {result}")
+            raise MiFitnessApiError(f"API error code {code}")
         return result.get("result", {})
 
     def get_daily_markers(self, watermark: int = 0) -> list[dict]:
