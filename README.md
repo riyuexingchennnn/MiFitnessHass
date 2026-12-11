@@ -103,7 +103,7 @@ title: Heart rate
 hours: 24
 ```
 
-Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Select 24 or 48 hours in the card. Other included cards can be added individually:
+Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Hover or touch the chart to show a vertical dashed guide and the original measurement time and value (or sleep stage and duration). For the updated interactive card, use `type: custom:mi-fitness-measurement-card-v2`. If the card reports a configuration error, register `/mi_fitness/cards/mi-fitness-measurement-card.js?v=1.3.1-r2` as a JavaScript module in Settings → Dashboards → Resources and refresh the frontend. Select 24 or 48 hours in the card. Other included cards can be added individually:
 
 ```yaml
 type: custom:mi-fitness-sleep-card

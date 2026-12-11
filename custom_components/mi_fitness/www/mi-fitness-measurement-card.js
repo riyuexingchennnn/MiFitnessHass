@@ -8,13 +8,13 @@ class MiFitnessMeasurementCard extends HTMLElement {
     if(!this.config)return;
     const root=this.shadowRoot; root.replaceChildren();
     const el=(tag,text,parent)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(parent)parent.append(n);return n;};
-    el('style',`ha-card{padding:16px}header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--secondary-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:8px;padding:6px 10px;cursor:pointer}button.active{border-color:var(--primary-color)}svg{width:100%;height:auto;display:block}small{color:var(--secondary-text-color)}.value{font-size:26px;margin:10px 0}.detail{min-height:24px;font-size:14px}svg text{fill:var(--secondary-text-color);font-size:11px}`,root);
+    el('style',`ha-card{padding:16px}header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--secondary-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:8px;padding:6px 10px;cursor:pointer}button.active{border-color:var(--primary-color)}svg{width:100%;height:auto;display:block;touch-action:pan-y;cursor:crosshair}small{color:var(--secondary-text-color)}.value{font-size:26px;margin:10px 0}.detail{min-height:24px;font-size:14px}svg text{fill:var(--secondary-text-color);font-size:11px}`,root);
     const card=el('ha-card',undefined,root), head=el('header',undefined,card);el('strong',this.config.title||'Measurement history',head);
     const controls=el('div',undefined,head);for(const h of [24,48]){let b=el('button',`${h}h`,controls);b.className=h===this.hours?'active':'';b.onclick=()=>{this.hours=h;this.render();};}
     const s=this._state,a=s?.attributes||{},unit=a.unit_of_measurement||'';const end=Date.now()/1000,start=end-this.hours*3600;
     if(this.config.mode==='sleep'){this.renderSleep(card,el,s,a,start,end);return;}
     const rows=(Array.isArray(a.samples_48h)?a.samples_48h:[]).filter(p=>Array.isArray(p)&&Number.isFinite(p[0])&&Number.isFinite(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
-    const fmt=t=>new Date(t*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    const fmt=t=>new Date(t*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
     if(!s||s.state==='unavailable'||a.sample_sync_failed){el('p','Data unavailable — waiting for successful sync.',card);return;}
     if(!rows.length){el('p','No measurements in this window.',card);return;}
     el('div',`${this.config.mode==='interval' ? (s.state==='unknown'?'—':Number(s.state).toLocaleString(undefined,{maximumFractionDigits:1})) : rows.at(-1)[1]} ${unit}${this.config.mode==='interval'?' · 今日':''}`,card).className='value';el('small',`${rows.length} samples · Latest: ${fmt(rows.at(-1)[0])}`,card);
@@ -30,7 +30,20 @@ class MiFitnessMeasurementCard extends HTMLElement {
     const detail=el('div',`${fmt(rows.at(-1)[0])} · ${rows.at(-1)[1]} ${unit}`,card);detail.className='detail';
     if(this.config.mode==='interval'){for(const p of rows)draw('line',{x1:x(p[0]),x2:x(p[0]),y1:y(0),y2:y(p[1]),stroke:color,'stroke-width':2});}
     else for(const p of rows)draw('circle',{cx:x(p[0]),cy:y(p[1]),r:2,fill:color});
-    const select=e=>{const rect=svg.getBoundingClientRect();const t=start+((e.clientX-rect.left)/rect.width*360-34)/315*(end-start);const p=rows.reduce((a,b)=>Math.abs(b[0]-t)<Math.abs(a[0]-t)?b:a);detail.textContent=`${fmt(p[0])} · ${p[1]} ${unit}`;};svg.addEventListener('pointermove',select);svg.addEventListener('click',select);
+    const guide=draw('line',{x1:0,x2:0,y1:15,y2:145,stroke:'var(--primary-text-color)','stroke-dasharray':'4 3','stroke-width':1,visibility:'hidden','pointer-events':'none'});
+    const marker=draw('circle',{cx:0,cy:0,r:4,fill:color,stroke:'var(--card-background-color)','stroke-width':2,visibility:'hidden','pointer-events':'none'});
+    const select=e=>{
+      const pos=svg.createSVGPoint();pos.x=e.clientX;pos.y=e.clientY;
+      const local=pos.matrixTransform(svg.getScreenCTM().inverse());
+      const t=start+Math.max(0,Math.min(1,(local.x-34)/315))*(end-start);
+      const p=rows.reduce((a,b)=>Math.abs(b[0]-t)<Math.abs(a[0]-t)?b:a);
+      guide.setAttribute('x1',x(p[0]));guide.setAttribute('x2',x(p[0]));guide.setAttribute('visibility','visible');
+      marker.setAttribute('cx',x(p[0]));marker.setAttribute('cy',y(p[1]));marker.setAttribute('visibility','visible');
+      detail.textContent=`${fmt(p[0])} · ${p[1]} ${unit}`;
+    };
+    svg.addEventListener('pointermove',select);svg.addEventListener('pointerdown',select);
+    svg.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse'){guide.setAttribute('visibility','hidden');marker.setAttribute('visibility','hidden');}});
+
     el('small',this.config.mode==='interval'?'实际分时记录 · 非累计曲线':'Original measurement time · gaps are not interpolated',card);
   }
   renderSleep(card,el,s,a,start,end){
@@ -45,8 +58,13 @@ class MiFitnessMeasurementCard extends HTMLElement {
     const x=t=>42+(t-start)/(end-start)*306;
     types.forEach(([key,label,col],i)=>{const y=18+i*34;draw('text',{x:37,y:y+13,'text-anchor':'end'},label);draw('line',{x1:42,x2:348,y1:y+20,y2:y+20,stroke:'var(--divider-color)'});for(const p of stages.filter(p=>p.label===key)){const r=draw('rect',{x:x(Math.max(start,p.start)),y,width:Math.max(0.5,x(Math.min(end,p.end))-x(Math.max(start,p.start))),height:20,rx:2,fill:col});r.addEventListener('pointerenter',()=>detail.textContent=`${label} · ${fmt(p.start)} — ${fmt(p.end)}`);r.addEventListener('click',()=>detail.textContent=`${label} · ${fmt(p.start)} — ${fmt(p.end)}`);}});
     for(let i=0;i<=3;i++){const t=start+(end-start)*i/3;draw('text',{x:x(t),y:163,'text-anchor':i===0?'start':i===3?'end':'middle'},new Date(t*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}));}
-    const detail=el('div','点击分期查看实际时间',card);detail.className='detail';el('small',`睡眠效率 ${a.efficiency??'—'}% · 觉醒 ${a.awake_count??'—'}次`,card);
+    const detail=el('div','悬停或触摸查看实际分期',card);detail.className='detail';
+    const guide=draw('line',{x1:0,x2:0,y1:15,y2:145,stroke:'var(--primary-text-color)','stroke-dasharray':'4 3',visibility:'hidden','pointer-events':'none'});
+    const select=e=>{const pos=svg.createSVGPoint();pos.x=e.clientX;pos.y=e.clientY;const local=pos.matrixTransform(svg.getScreenCTM().inverse());const t=start+Math.max(0,Math.min(1,(local.x-42)/306))*(end-start);guide.setAttribute('x1',x(t));guide.setAttribute('x2',x(t));guide.setAttribute('visibility','visible');const p=stages.find(p=>p.start<=t&&t<p.end);const label=p?types.find(a=>a[0]===p.label)?.[1]:null;detail.textContent=p?`${fmt(t)} · ${label||p.label} · ${fmt(p.start)} — ${fmt(p.end)} · ${Math.round((p.end-p.start)/60)}分钟`:`${fmt(t)} · 无测量记录`;};
+    svg.addEventListener('pointermove',select);svg.addEventListener('pointerdown',select);svg.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse')guide.setAttribute('visibility','hidden');});
+    el('small',`睡眠效率 ${a.efficiency??'—'}% · 觉醒 ${a.awake_count??'—'}次`,card);
   }
 }
 if(!customElements.get('mi-fitness-measurement-card'))customElements.define('mi-fitness-measurement-card',MiFitnessMeasurementCard);
+if(!customElements.get('mi-fitness-measurement-card-v2'))customElements.define('mi-fitness-measurement-card-v2',class extends MiFitnessMeasurementCard {});
 window.customCards=window.customCards||[];window.customCards.push({type:'mi-fitness-measurement-card',name:'Mi Fitness Measurement History',description:'24/48-hour original heart rate or SpO₂ samples'});
