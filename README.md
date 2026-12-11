@@ -26,7 +26,7 @@ Live measurements before integration creation are excluded; daily totals cover t
 
 ## Original measurement charts
 
-Heart rate and SpO₂ expose `samples_48h` as `[unix_seconds, value]` pairs. Use `type: custom:mi-fitness-measurement-card-v3` with `entity` set to your heart rate or blood oxygen sensor, and optional `hours: 48` (default 24). The chart displays actual measurement timestamps, not HA recorder timestamps. Historic measurements remain separate from live sensor state.
+Heart rate and SpO₂ expose `samples_48h` as `[unix_seconds, value]` pairs. Use `type: custom:mi-fitness-measurement-card-v4` with `entity` set to your heart rate or blood oxygen sensor, and optional `hours: 48` (default 24). The chart displays actual measurement timestamps, not HA recorder timestamps. Historic measurements remain separate from live sensor state.
 
 ## Configurable synchronization and local history
 
@@ -99,13 +99,13 @@ The integration ships custom cards (in
 For the original measurement series, add a manual card using your actual entity ID (the ID below is an example):
 
 ```yaml
-type: custom:mi-fitness-measurement-card-v3
+type: custom:mi-fitness-measurement-card-v4
 entity: sensor.mi_fitness_1234567890_heart_rate
 title: Heart rate
 hours: 24
 ```
 
-Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Hover or touch the chart to show a vertical dashed guide and the original measurement time and value (or sleep stage and duration). For the interactive card, use `type: custom:mi-fitness-measurement-card-v3`. If the card reports a configuration error, register `/mi_fitness/cards/mi-fitness-measurement-card.js` as a JavaScript module in Settings → Dashboards → Resources and refresh the frontend. Select 24 or 48 hours in the card. Click the chart or its expand button to open a larger interactive window with the same samples. Other included cards can be added individually:
+Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Hover or touch the chart to show a vertical dashed guide and the original measurement time and value (or sleep stage and duration). For the interactive card, use `type: custom:mi-fitness-measurement-card-v4`. If the card reports a configuration error, register `/mi_fitness/cards/mi-fitness-measurement-card.js` as a JavaScript module in Settings → Dashboards → Resources and refresh the frontend. Select 24 or 48 hours in the card. Click the chart to open a larger interactive window with the same samples. The plotting area is laid out at the available size while axis fonts, sample markers and line widths stay fixed. Sleep charts include a summary of stage durations and bedtime/wake-up time. Other included cards can be added individually:
 
 ```yaml
 type: custom:mi-fitness-sleep-card
