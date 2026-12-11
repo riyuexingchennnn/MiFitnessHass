@@ -1,16 +1,31 @@
 /* Original measurement timestamps, not HA recorder timestamps. */
 class MiFitnessMeasurementCard extends HTMLElement {
-  constructor() { super(); this.attachShadow({mode:'open'}); }
+  constructor() { super(); this.attachShadow({mode:'open'}); this.content=document.createElement('div'); this.shadowRoot.append(this.content); }
   setConfig(c) { if (!c.entity) throw new Error('entity is required'); this.config=c; this.hours=c.hours===48?48:24; this.render(); }
-  set hass(h) { this._hass=h; const s=h.states[this.config?.entity]; if(s!==this._state){this._state=s;this.render();} }
+  set hass(h) { this._hass=h; if(this.expandedCard)this.expandedCard.hass=h; const s=h.states[this.config?.entity]; if(s!==this._state){this._state=s;this.render();} }
   getCardSize(){return 5;}
+  openExpanded(){
+    if(this.config.expanded || this.expandedDialog?.open)return;
+    const dialog=document.createElement('dialog');
+    dialog.setAttribute('aria-label',this.config.title||'Measurement history');
+    dialog.style.cssText='box-sizing:border-box;width:min(94vw,1100px);max-width:94vw;max-height:90dvh;overflow:auto;padding:12px;border:1px solid var(--divider-color);border-radius:16px;background:var(--card-background-color);color:var(--primary-text-color)';
+    const close=document.createElement('button');close.textContent='✕';close.setAttribute('aria-label','Close');close.style.cssText='display:block;margin:0 0 8px auto;font-size:22px;background:transparent;color:inherit;border:0;cursor:pointer';
+    close.onclick=()=>dialog.close();dialog.append(close);
+    const chart=document.createElement('mi-fitness-measurement-card-v3');chart.setConfig({...this.config,hours:this.hours,expanded:true});if(this._hass)chart.hass=this._hass;dialog.append(chart);
+    this.expandedDialog=dialog;this.expandedCard=chart;
+    dialog.addEventListener('close',()=>{dialog.remove();this.expandedDialog=null;this.expandedCard=null;});
+    dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
+    this.shadowRoot.append(dialog);dialog.showModal();close.focus();
+  }
+  disconnectedCallback(){if(this.expandedDialog?.open)this.expandedDialog.close();}
   render(){
     if(!this.config)return;
-    const root=this.shadowRoot; root.replaceChildren();
+    const root=this.content; root.replaceChildren();
     const el=(tag,text,parent)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(parent)parent.append(n);return n;};
-    el('style',`ha-card{padding:16px}header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--secondary-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:8px;padding:6px 10px;cursor:pointer}button.active{border-color:var(--primary-color)}svg{width:100%;height:auto;display:block;touch-action:pan-y;cursor:crosshair}small{color:var(--secondary-text-color)}.value{font-size:26px;margin:10px 0}.detail{min-height:24px;font-size:14px}svg text{fill:var(--secondary-text-color);font-size:11px}`,root);
+    el('style',`dialog::backdrop{background:rgba(0,0,0,.55)}ha-card{padding:16px}header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--secondary-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:8px;padding:6px 10px;cursor:pointer}button.active{border-color:var(--primary-color)}svg{width:100%;height:auto;display:block;touch-action:pan-y;cursor:crosshair}small{color:var(--secondary-text-color)}.value{font-size:26px;margin:10px 0}.detail{min-height:24px;font-size:14px}svg text{fill:var(--secondary-text-color);font-size:11px}`,root);
     const card=el('ha-card',undefined,root), head=el('header',undefined,card);el('strong',this.config.title||'Measurement history',head);
     const controls=el('div',undefined,head);for(const h of [24,48]){let b=el('button',`${h}h`,controls);b.className=h===this.hours?'active':'';b.onclick=()=>{this.hours=h;this.render();};}
+    if(!this.config.expanded){const expand=el('button','⤢',controls);expand.setAttribute('aria-label','Expand chart');expand.title='Expand chart';expand.onclick=e=>{e.stopPropagation();this.openExpanded();};card.addEventListener('click',e=>{if(!e.composedPath().some(n=>n.tagName==='BUTTON'))this.openExpanded();});}
     const s=this._state,a=s?.attributes||{},unit=a.unit_of_measurement||'';const end=Date.now()/1000,start=end-this.hours*3600;
     if(this.config.mode==='sleep'){this.renderSleep(card,el,s,a,start,end);return;}
     const rows=(Array.isArray(a.samples_48h)?a.samples_48h:[]).filter(p=>Array.isArray(p)&&Number.isFinite(p[0])&&Number.isFinite(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
@@ -66,5 +81,6 @@ class MiFitnessMeasurementCard extends HTMLElement {
   }
 }
 if(!customElements.get('mi-fitness-measurement-card'))customElements.define('mi-fitness-measurement-card',MiFitnessMeasurementCard);
+if(!customElements.get('mi-fitness-measurement-card-v3'))customElements.define('mi-fitness-measurement-card-v3',class extends MiFitnessMeasurementCard {});
 if(!customElements.get('mi-fitness-measurement-card-v2'))customElements.define('mi-fitness-measurement-card-v2',class extends MiFitnessMeasurementCard {});
-window.customCards=window.customCards||[];window.customCards.push({type:'mi-fitness-measurement-card',name:'Mi Fitness Measurement History',description:'24/48-hour original heart rate or SpO₂ samples'});
+window.customCards=window.customCards||[];window.customCards.push({type:'mi-fitness-measurement-card-v3',name:'Mi Fitness Measurement History',description:'24/48-hour original heart rate or SpO₂ samples'});

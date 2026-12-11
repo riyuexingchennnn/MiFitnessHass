@@ -2,6 +2,7 @@
   "domain": "mi_fitness",
   "name": "Mi Fitness",
   "codeowners": [
+    "@riyuexingchennnn",
     "@Fairy294"
   ],
   "config_flow": true,
@@ -9,13 +10,13 @@
     "frontend",
     "http"
   ],
-  "documentation": "https://github.com/Fairy294/MiFitnessHass",
+  "documentation": "https://github.com/riyuexingchennnn/MiFitnessHass",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/Fairy294/MiFitnessHass/issues",
+  "issue_tracker": "https://github.com/riyuexingchennnn/MiFitnessHass/issues",
   "requirements": [
     "pycryptodome>=3.15.0",
     "requests>=2.28.0"
   ],
-  "version": "1.3.1"
+  "version": "1.3.2"
 }

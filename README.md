@@ -14,25 +14,25 @@ which device produced it.
 
 ---
 
-## China-region compatibility (1.0.9)
+## Compatibility and credits
 
-Based on [upstream MiFitnessHass](https://github.com/batareya16/MiFitnessHass) and contributions from [UxieVerity: CN endpoint fix](https://github.com/batareya16/MiFitnessHass/pull/1) and [SMS verification](https://github.com/batareya16/MiFitnessHass/pull/2). This release combines those changes and parses the `&&&START&&&` prefix in SMS responses without changing verification checks. Mainland China login was confirmed by a user on Home Assistant 2026.10.2; individual health metrics have not all been verified. Original MIT license retained.
+Based on [upstream MiFitnessHass](https://github.com/batareya16/MiFitnessHass) and contributions from [UxieVerity: CN endpoint fix](https://github.com/batareya16/MiFitnessHass/pull/1) and [SMS verification](https://github.com/batareya16/MiFitnessHass/pull/2). The integration combines those changes and parses the `&&&START&&&` prefix in SMS responses without changing verification checks. Mainland China accounts are supported; data availability varies by device. Original MIT license retained.
 
-## Recent-window synchronization (1.1.0)
+## Recent-window synchronization
 
 Re-reads the last 48 hours at the configured interval (15 minutes by default) using the time-range API, inspired by [Xiaomi Health Connect Bridge](https://github.com/OhiyoX/xiaomi-health-connect-bridge) (MIT, Copyright 2026 OhiyoX). No historical cursor catch-up is needed. Daily totals are recomputed from deduplicated intervals; latest measurements carry their original timestamp and age. Sleep records can be corrected on subsequent polls, with corrected stage labels. Existing account setup is retained.
 
 Live measurements before integration creation are excluded; daily totals cover the local calendar day. The 48-hour window limits card history and does not provide enough data to determine a multi-night sleep chronotype. Cloud upload delays remain possible; this is not a real-time medical monitor. Daily totals are derived from cloud records and may differ from app-side fusion.
 
-## Original measurement charts (1.2.0)
+## Original measurement charts
 
-Heart rate and SpO₂ expose `samples_48h` as `[unix_seconds, value]` pairs. Use `type: custom:mi-fitness-measurement-card` with `entity` set to your heart rate or blood oxygen sensor, and optional `hours: 48` (default 24). The chart displays actual measurement timestamps, not HA recorder timestamps. Historic measurements remain separate from live sensor state.
+Heart rate and SpO₂ expose `samples_48h` as `[unix_seconds, value]` pairs. Use `type: custom:mi-fitness-measurement-card-v3` with `entity` set to your heart rate or blood oxygen sensor, and optional `hours: 48` (default 24). The chart displays actual measurement timestamps, not HA recorder timestamps. Historic measurements remain separate from live sensor state.
 
-## Configurable synchronization and local history (1.3.0)
+## Configurable synchronization and local history
 
-Open Settings → Devices & Services → Mi Fitness → Configure. Choose 15, 30, 60 or 120 minutes for recent polling, and 0, 7, 30, 90 or 365 days for optional historical backfill. The default remains 15 minutes and backfill off. Recent 48-hour sensor data refreshes independently; one UTC calendar-day chunk of additional history is attempted after each successful poll, without replaying old data as current states. Completed metric/day chunks are tracked locally and failed chunks retried on future polls. Archive data is stored in a per-entry SQLite file in HA `.storage`; disabling backfill keeps existing records. Archive counts and progress are available on the heart rate and SpO₂ attributes. The chart still shows the recent 24/48-hour window; long-range archive visualization is not included in this version. Data availability and completeness depend on the cloud. Historical imports can take days with long intervals, and the archive contains private health information: protect HA backups.
+Open Settings → Devices & Services → Mi Fitness → Configure. Choose 15, 30, 60 or 120 minutes for recent polling, and 0, 7, 30, 90 or 365 days for optional historical backfill. The default remains 15 minutes and backfill off. Recent 48-hour sensor data refreshes independently; one UTC calendar-day chunk of additional history is attempted after each successful poll, without replaying old data as current states. Completed metric/day chunks are tracked locally and failed chunks retried on future polls. Archive data is stored in a per-entry SQLite file in HA `.storage`; disabling backfill keeps existing records. Archive counts and progress are available on the heart rate and SpO₂ attributes. The chart still shows the recent 24/48-hour window; long-range archive visualization is not currently available. Data availability and completeness depend on the cloud. Historical imports can take days with long intervals, and the archive contains private health information: protect HA backups.
 
-## Current release: v1.3.1
+## Measurement and activity charts
 
 The measurement card also supports steps, distance and calories as per-interval bars, and sleep as a stage timeline. Resting heart rate and weight can use the same measurement card when samples are available. These charts use actual measurement timestamps instead of Home Assistant update times.
 
@@ -42,6 +42,8 @@ The measurement card also supports steps, distance and calories as per-interval 
 - Historical backfill archives data locally; it does **not** backdate live sensor states or extend the current chart beyond 48 hours. There is no long-range archive viewer yet.
 - Daily steps are derived from cloud intervals and may differ from the Mi Fitness app's fused daily total. Sleep scores are estimates; multi-night chronotype needs more history than the current snapshot provides. Missing samples remain missing.
 - Cloud upload delays are independent of HA's polling interval. This is not a real-time medical monitoring system.
+
+For release-specific changes, see [Releases](https://github.com/riyuexingchennnn/MiFitnessHass/releases).
 
 ## Features
 
@@ -97,13 +99,13 @@ The integration ships custom cards (in
 For the original measurement series, add a manual card using your actual entity ID (the ID below is an example):
 
 ```yaml
-type: custom:mi-fitness-measurement-card
+type: custom:mi-fitness-measurement-card-v3
 entity: sensor.mi_fitness_1234567890_heart_rate
 title: Heart rate
 hours: 24
 ```
 
-Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Hover or touch the chart to show a vertical dashed guide and the original measurement time and value (or sleep stage and duration). For the updated interactive card, use `type: custom:mi-fitness-measurement-card-v2`. If the card reports a configuration error, register `/mi_fitness/cards/mi-fitness-measurement-card.js?v=1.3.1-r2` as a JavaScript module in Settings → Dashboards → Resources and refresh the frontend. Select 24 or 48 hours in the card. Other included cards can be added individually:
+Use `mode: interval` for steps/distance/calories or `mode: sleep` for the sleep duration entity. Hover or touch the chart to show a vertical dashed guide and the original measurement time and value (or sleep stage and duration). For the interactive card, use `type: custom:mi-fitness-measurement-card-v3`. If the card reports a configuration error, register `/mi_fitness/cards/mi-fitness-measurement-card.js` as a JavaScript module in Settings → Dashboards → Resources and refresh the frontend. Select 24 or 48 hours in the card. Click the chart or its expand button to open a larger interactive window with the same samples. Other included cards can be added individually:
 
 ```yaml
 type: custom:mi-fitness-sleep-card
